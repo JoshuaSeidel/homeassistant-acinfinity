@@ -131,43 +131,32 @@ def __suitable_fn_device_setting_basic_controller(entity: ACInfinityEntity, devi
 def __get_value_fn_outside_climate(
     entity: ACInfinityEntity, controller: ACInfinityController
 ):
-    raw = entity.ac_infinity.get_controller_setting(
-        controller.controller_id, entity.data_key, 0
-    )
-    return OUTSIDE_CLIMATE_OPTIONS.get(raw, "Neutral")
+    return OUTSIDE_CLIMATE_OPTIONS[
+        entity.ac_infinity.get_controller_setting(
+            controller.controller_id, entity.data_key, 0
+        )
+    ]
 
 
 def __get_value_fn_active_mode(entity: ACInfinityEntity, device: ACInfinityDevice):
-    raw = entity.ac_infinity.get_device_control(
-        device.controller.controller_id,
-        device.device_port,
-        DeviceControlKey.AT_TYPE,
-        1,
-    )
-
-    option = MODE_OPTIONS.get(raw)
-    if option is None:
-        _LOGGER.warning(
-            "Unknown AT_TYPE value '%s' for controller_id=%s port=%s",
-            raw,
-            device.controller.controller_id,
-            device.device_port,
+    return MODE_OPTIONS[
+        entity.ac_infinity.get_device_control(
+            device.controller.controller_id, device.device_port, DeviceControlKey.AT_TYPE, 1
         )
-        return None
-
-    return option
+    ]
 
 
 def __get_value_fn_dynamic_response_type(
     entity: ACInfinityEntity, device: ACInfinityDevice
 ):
-    raw = entity.ac_infinity.get_device_setting(
-        device.controller.controller_id,
-        device.device_port,
-        AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE,
-        0,
-    )
-    return DYNAMIC_RESPONSE_OPTIONS.get(raw, "Transition")
+    return DYNAMIC_RESPONSE_OPTIONS[
+        entity.ac_infinity.get_device_setting(
+            device.controller.controller_id,
+            device.device_port,
+            AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE,
+            0,
+        )
+    ]
 
 
 def __get_value_fn_device_load_type(entity: ACInfinityEntity, device: ACInfinityDevice):
