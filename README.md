@@ -258,15 +258,56 @@ Disabled entities remain in Home Assistant until manually deleted at:
 
 ```yaml
 # Dashboard card showing your actual tent conditions
-type: entities
-title: Tent Climate
-entities:
-  - entity: sensor.grow_tent_tent_temperature
-    name: Temperature
-  - entity: sensor.grow_tent_tent_humidity
-    name: Humidity
-  - entity: sensor.grow_tent_tent_vpd
-    name: VPD
+type: grid
+columns: 1
+square: false
+cards:
+  - type: entities
+    title: ⛺ Sensors (Indoor) AC-SPC24 & AC-COS3
+    show_header_toggle: false
+    entities:
+      - entity: sensor.ctr89q_sonden_temperatur
+        name: AC-SPC24 Temperature
+        icon: mdi:thermometer
+      - entity: sensor.ctr89q_sonden_luftfeuchtigkeit
+        name: AC-SPC24 Humidity
+        icon: mdi:water-percent
+      - entity: sensor.ctr89q_sonden_vpd
+        name: AC-SPC24 VPD
+        icon: mdi:chart-line
+      - entity: sensor.ctr89q_co2
+        name: AC-COS3 CO₂
+        icon: mdi:molecule-co2
+      - entity: sensor.ctr89q_lichtstarke
+        name: AC-COS3 Light Intensity
+        icon: mdi:brightness-6
+
+```
+
+```yaml
+# Dashboard card showing your actual outside conditions
+type: grid
+columns: 1
+square: false
+cards:
+  - type: entities
+    title: 🌤️ Controller/Sensors (Outdoor) CTR89Q
+    show_header_toggle: false
+    entities:
+      - entity: sensor.ctr89q_controller_temperatur
+        name: CTR89Q Temperature
+        icon: mdi:thermometer
+      - entity: sensor.ctr89q_controller_luftfeuchtigkeit
+        name: CTR89Q Humidity
+        icon: mdi:water-percent
+      - entity: sensor.ctr89q_controller_vpd
+        name: CTR89Q VPD
+        icon: mdi:chart-line
+      - entity: binary_sensor.ctr89q_status
+        name: CTR89Q Sensor Status
+        icon: mdi:check-circle-outline
+
+
 ```
 
 ## Automation: High Temperature Alert
