@@ -139,11 +139,29 @@ def __get_value_fn_outside_climate(
 
 
 def __get_value_fn_active_mode(entity: ACInfinityEntity, device: ACInfinityDevice):
-    return MODE_OPTIONS[
-        entity.ac_infinity.get_device_control(
-            device.controller.controller_id, device.device_port, DeviceControlKey.AT_TYPE, 1
+    raw = entity.ac_infinity.get_device_control(
+        device.controller.controller_id,
+        device.device_port,
+        DeviceControlKey.AT_TYPE,
+        1,
+    )
+
+    option = MODE_OPTIONS.get(raw)
+
+    # Wichtig: SelectEntity will idealerweise None, wenn der Wert nicht in options ist
+    # (sonst gibt's ggf. Warnungen "current_option not in options")
+    if option is None:
+        _LOGGER.warning(
+            "Unknown AT_TYPE value '%s' for controller_id=%s port=%s (known=%s)",
+            raw,
+            device.controller.controller_id,
+            device.device_port,
+            list(MODE_OPTIONS.keys()),
         )
-    ]
+        return None
+
+    return option
+
 
 
 def __get_value_fn_dynamic_response_type(
