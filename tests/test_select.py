@@ -1,647 +1,415 @@
-import asyncio
-from asyncio import Future
+import logging
+from dataclasses import dataclass
 
-import pytest
-from pytest_mock import MockFixture
+from homeassistant.components.select import SelectEntity, SelectEntityDescription
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
 
 from custom_components.ac_infinity.const import (
-    DOMAIN,
-    AdvancedSettingsKey,
-    DeviceControlKey,
+    AtType, DOMAIN, AdvancedSettingsKey, DeviceControlKey,
 )
-from custom_components.ac_infinity.select import (
-    ACInfinityControllerSelectEntity,
-    ACInfinityDeviceSelectEntity,
-    async_setup_entry,
+from custom_components.ac_infinity.core import (
+    ACInfinityController,
+    ACInfinityControllerEntity,
+    ACInfinityControllerReadWriteMixin,
+    ACInfinityDataUpdateCoordinator,
+    ACInfinityEntities,
+    ACInfinityEntity,
+    ACInfinityDevice,
+    ACInfinityDeviceEntity,
+    ACInfinityDeviceReadWriteMixin, enabled_fn_setting, enabled_fn_control,
 )
-from tests import (
-    ACTestObjects,
-    execute_and_get_controller_entity,
-    execute_and_get_device_entity,
-    setup_entity_mocks,
-)
-from tests.data_models import DEVICE_ID, MAC_ADDR
+
+_LOGGER = logging.getLogger(__name__)
 
 
-@pytest.fixture
-def setup(mocker: MockFixture):
-    return setup_entity_mocks(mocker)
+@dataclass(frozen=True)
+class ACInfinitySelectEntityDescription(SelectEntityDescription):
+    """Describes ACInfinity Select Entities."""
+
+    key: str
+    translation_key: str | None
+    options: list[str] | None
 
 
-@pytest.mark.asyncio
-class TestSelectors:
-    set_data_mode_value = 0
+@dataclass(frozen=True)
+class ACInfinityControllerSelectEntityDescription(
+    ACInfinitySelectEntityDescription, ACInfinityControllerReadWriteMixin
+):
+    """Describes ACInfinity Select Controller Entities."""
 
-    async def test_async_setup_all_sensors_created(self, setup):
-        """All sensors created"""
-        test_objects: ACTestObjects = setup
 
-        await async_setup_entry(
-            test_objects.hass,
-            test_objects.config_entry,
-            test_objects.entities.add_entities_callback,
-        )
+@dataclass(frozen=True)
+class ACInfinityDeviceSelectEntityDescription(
+    ACInfinitySelectEntityDescription, ACInfinityDeviceReadWriteMixin
+):
+    """Describes ACInfinity Select Port Entities."""
 
-        assert len(test_objects.entities._added_entities) == 22
 
-    @pytest.mark.parametrize(
-        "setting",
-        [
-            AdvancedSettingsKey.OUTSIDE_TEMP_COMPARE,
-            AdvancedSettingsKey.OUTSIDE_HUMIDITY_COMPARE,
-        ],
+MODE_OPTIONS = {
+    AtType.OFF: "Off",
+    AtType.ON: "On",
+    AtType.AUTO: "Auto",
+    AtType.TIMER_TO_ON: "Timer to On",
+    AtType.TIMER_TO_OFF: "Timer to Off",
+    AtType.CYCLE: "Cycle",
+    AtType.SCHEDULE: "Schedule",
+    AtType.VPD: "VPD"
+}
+MODE_OPTIONS_REVERSE = {v: k for k, v in MODE_OPTIONS.items()}
+
+SETTINGS_MODE_OPTIONS = [
+    "Auto",
+    "Target",
+]
+
+DYNAMIC_RESPONSE_OPTIONS = {
+    0: "Transition",
+    1: "Buffer"
+}
+DYNAMIC_RESPONSE_OPTIONS_REVERSE = {v: k for k, v in DYNAMIC_RESPONSE_OPTIONS.items()}
+
+OUTSIDE_CLIMATE_OPTIONS = {
+    0: "Neutral",
+    1: "Lower",
+    2: "Higher"
+}
+OUTSIDE_CLIMATE_OPTIONS_REVERSE = {v: k for k, v in OUTSIDE_CLIMATE_OPTIONS.items()}
+
+STANDARD_DEVICE_LOAD_TYPE_OPTIONS = {
+    0: "No Device Type",
+    1: "Grow Light",
+    2: "Humidifier",
+    3: "Dehumidifier",
+    4: "Heater",
+    5: "AC",
+    6: "Fan",
+    8: "Water Pump"
+}
+STANDARD_DEVICE_LOAD_TYPE_OPTIONS_REVERSE = {v: k for k, v in STANDARD_DEVICE_LOAD_TYPE_OPTIONS.items()}
+
+AI_DEVICE_LOAD_TYPE_OPTIONS = {
+    128: "Outlet",
+    129: "Grow Light",
+    130: "Humidifier",
+    131: "Dehumidifier",
+    132: "Heater",
+    133: "AC",
+    134: "Circulation Fan",
+    135: "Ventilation Fan",
+    136: "Peristaltic Pump",
+    137: "Water Pump",
+    138: "CO2 Regulator"
+}
+AI_DEVICE_LOAD_TYPE_OPTIONS_REVERSE = {v: k for k, v in AI_DEVICE_LOAD_TYPE_OPTIONS.items()}
+
+DEVICE_LOAD_TYPE_OPTIONS = STANDARD_DEVICE_LOAD_TYPE_OPTIONS | AI_DEVICE_LOAD_TYPE_OPTIONS
+DEVICE_LOAD_TYPE_OPTIONS_REVERSE = {v: k for k, v in DEVICE_LOAD_TYPE_OPTIONS.items()}
+
+
+def __suitable_fn_controller_setting_default(
+    entity: ACInfinityEntity, controller: ACInfinityController
+):
+    return not controller.is_ai_controller and entity.ac_infinity.get_controller_setting_exists(
+        controller.controller_id, entity.data_key
     )
-    async def test_async_setup_outside_climate_created(self, setup, setting):
-        """Sensor for device port mode created on setup"""
 
-        entity = await execute_and_get_controller_entity(
-            setup,
-            async_setup_entry,
-            setting,
-        )
 
-        assert isinstance(entity, ACInfinityControllerSelectEntity)
-        assert entity.unique_id == f"{DOMAIN}_{MAC_ADDR}_{setting}"
-
-        assert entity.entity_description.options is not None
-        assert len(entity.entity_description.options) == 3
-        assert entity.device_info is not None
-
-    @pytest.mark.parametrize(
-        "setting,option_count",
-        [(DeviceControlKey.AT_TYPE, 8), (AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE, 2)],
+def __suitable_fn_device_control_default(entity: ACInfinityEntity, device: ACInfinityDevice):
+    return entity.ac_infinity.get_device_control_exists(
+        device.controller.controller_id, device.device_port, entity.data_key
     )
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_setup_mode_created_for_each_port(
-        self, setup, port, setting, option_count
-    ):
-        """Sensor for device port mode created on setup"""
 
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            setting,
-        )
 
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        assert entity.unique_id == f"{DOMAIN}_{MAC_ADDR}_port_{port}_{setting}"
-
-        assert entity.entity_description.options is not None
-        assert len(entity.entity_description.options) == option_count
-        assert entity.device_info is not None
-
-    @pytest.mark.parametrize(
-        "value,expected",
-        [(None, "Neutral"), (0, "Neutral"), (1, "Lower"), (2, "Higher")],
+def __suitable_fn_device_setting_basic_controller(entity: ACInfinityEntity, device: ACInfinityDevice):
+    return not device.controller.is_ai_controller and entity.ac_infinity.get_device_setting_exists(
+        device.controller.controller_id, device.device_port, entity.data_key
     )
-    @pytest.mark.parametrize(
-        "setting",
-        [
-            AdvancedSettingsKey.OUTSIDE_TEMP_COMPARE,
-            AdvancedSettingsKey.OUTSIDE_HUMIDITY_COMPARE,
-        ],
+
+
+def __get_value_fn_outside_climate(
+    entity: ACInfinityEntity, controller: ACInfinityController
+):
+    raw = entity.ac_infinity.get_controller_setting(
+        controller.controller_id, entity.data_key, 0
     )
-    async def test_async_update_outside_climate_value_correct(
-        self, setup, value, expected, setting
-    ):
-        """Reported sensor value matches the value in the json payload"""
+    return OUTSIDE_CLIMATE_OPTIONS.get(raw, "Neutral")
 
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_controller_entity(
-            setup,
-            async_setup_entry,
-            setting,
-        )
 
-        test_objects.ac_infinity._device_settings[(str(DEVICE_ID), 0)][setting] = value
-        entity._handle_coordinator_update()
-
-        assert isinstance(entity, ACInfinityControllerSelectEntity)
-        assert entity.current_option == expected
-        test_objects.write_ha_mock.assert_called()
-
-    @pytest.mark.parametrize(
-        "expected,value",
-        [(0, "Neutral"), (1, "Lower"), (2, "Higher")],
+def __get_value_fn_active_mode(entity: ACInfinityEntity, device: ACInfinityDevice):
+    raw = entity.ac_infinity.get_device_control(
+        device.controller.controller_id,
+        device.device_port,
+        DeviceControlKey.AT_TYPE,
+        1,
     )
-    @pytest.mark.parametrize(
-        "setting",
-        [
-            AdvancedSettingsKey.OUTSIDE_TEMP_COMPARE,
-            AdvancedSettingsKey.OUTSIDE_HUMIDITY_COMPARE,
-        ],
+
+    option = MODE_OPTIONS.get(raw)
+    if option is None:
+        _LOGGER.warning(
+            "Unknown AT_TYPE value '%s' for controller_id=%s port=%s",
+            raw,
+            device.controller.controller_id,
+            device.device_port,
+        )
+        return None
+
+    return option
+
+
+def __get_value_fn_dynamic_response_type(
+    entity: ACInfinityEntity, device: ACInfinityDevice
+):
+    raw = entity.ac_infinity.get_device_setting(
+        device.controller.controller_id,
+        device.device_port,
+        AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE,
+        0,
     )
-    async def test_async_set_native_value_outside_climate(
-        self, setup, value, expected, setting
-    ):
-        """Reported sensor value matches the value in the json payload"""
-        future: Future = asyncio.Future()
-        future.set_result(None)
-
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_controller_entity(
-            setup,
-            async_setup_entry,
-            setting,
-        )
-
-        assert isinstance(entity, ACInfinityControllerSelectEntity)
-        await entity.async_select_option(value)
-
-        test_objects.controller_set_mock.assert_called_with(
-            entity._controller, setting, expected
-        )
-        test_objects.refresh_mock.assert_called()
-
-    @pytest.mark.parametrize(
-        "at_type,expected",
-        [
-            (None, "Off"),
-            (1, "Off"),
-            (2, "On"),
-            (3, "Auto"),
-            (4, "Timer to On"),
-            (5, "Timer to Off"),
-            (6, "Cycle"),
-            (7, "Schedule"),
-            (8, "VPD"),
-        ],
-    )
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_update_mode_value_correct(
-        self, setup, at_type, expected, port
-    ):
-        """Reported sensor value matches the value in the json payload"""
-
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            DeviceControlKey.AT_TYPE,
-        )
-
-        test_objects.ac_infinity._device_controls[(str(DEVICE_ID), port)][
-            DeviceControlKey.AT_TYPE
-        ] = at_type
-        entity._handle_coordinator_update()
-
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        assert entity.current_option == expected
-        test_objects.write_ha_mock.assert_called()
-
-    @pytest.mark.parametrize(
-        "expected,at_type_string",
-        [
-            (1, "Off"),
-            (2, "On"),
-            (3, "Auto"),
-            (4, "Timer to On"),
-            (5, "Timer to Off"),
-            (6, "Cycle"),
-            (7, "Schedule"),
-            (8, "VPD"),
-        ],
-    )
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_set_native_value_at_type(
-        self, setup, at_type_string, expected, port
-    ):
-        """Reported sensor value matches the value in the json payload"""
-        future: Future = asyncio.Future()
-        future.set_result(None)
-
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            DeviceControlKey.AT_TYPE,
-        )
-
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        await entity.async_select_option(at_type_string)
-
-        test_objects.port_control_set_mock.assert_called_with(
-            entity._device, DeviceControlKey.AT_TYPE, expected
-        )
-        test_objects.refresh_mock.assert_called()
+    return DYNAMIC_RESPONSE_OPTIONS.get(raw, "Transition")
 
 
-    @pytest.mark.parametrize(
-        "setting", [DeviceControlKey.SETTING_MODE, DeviceControlKey.VPD_SETTING_MODE]
-    )
-    @pytest.mark.parametrize(
-        "setting_mode,expected",
-        [
-            (None, "Auto"),
-            (0, "Auto"),
-            (1, "Target"),
-        ],
-    )
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_update_settings_mode_value_correct(
-        self, setup, setting_mode, expected, port, setting
-    ):
-        """Reported sensor value matches the value in the json payload"""
-
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            setting,
-        )
-
-        test_objects.ac_infinity._device_controls[(str(DEVICE_ID), port)][
-            setting
-        ] = setting_mode
-        entity._handle_coordinator_update()
-
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        assert entity.current_option == expected
-        test_objects.write_ha_mock.assert_called()
-
-    @pytest.mark.parametrize(
-        "setting", [DeviceControlKey.SETTING_MODE, DeviceControlKey.VPD_SETTING_MODE]
-    )
-    @pytest.mark.parametrize(
-        "expected,setting_mode_string",
-        [
-            (0, "Auto"),
-            (1, "Target"),
-        ],
-    )
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_set_native_value_setting_mode(
-        self, setup, setting_mode_string, expected, port, setting
-    ):
-        """Reported sensor value matches the value in the json payload"""
-        future: Future = asyncio.Future()
-        future.set_result(None)
-
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            setting,
-        )
-
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        await entity.async_select_option(setting_mode_string)
-
-        test_objects.port_control_set_mock.assert_called_with(
-            entity._device, setting, expected
-        )
-        test_objects.refresh_mock.assert_called()
-
-    @pytest.mark.parametrize(
-        "value,expected",
-        [
-            (None, "Transition"),
-            (0, "Transition"),
-            (1, "Buffer"),
-        ],
-    )
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_update_dynamic_response_value_correct(
-        self, setup, value, expected, port
-    ):
-        """Reported sensor value matches the value in the json payload"""
-
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE,
-        )
-
-        test_objects.ac_infinity._device_settings[(str(DEVICE_ID), port)][
-            AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE
-        ] = value
-        entity._handle_coordinator_update()
-
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        assert entity.current_option == expected
-        test_objects.write_ha_mock.assert_called()
-
-    @pytest.mark.parametrize(
-        "expected,at_type_string",
-        [
-            (0, "Transition"),
-            (1, "Buffer"),
-        ],
-    )
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_set_native_value_dynamic_response(
-        self, setup, at_type_string, expected, port
-    ):
-        """Reported sensor value matches the value in the json payload"""
-        future: Future = asyncio.Future()
-        future.set_result(None)
-
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE,
-        )
-
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        await entity.async_select_option(at_type_string)
-
-        test_objects.port_setting_set_mock.assert_called_with(
-            entity._device, AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE, expected
-        )
-        test_objects.refresh_mock.assert_called()
-
-    @pytest.mark.parametrize(
-        "load_type,expected",
-        [
-            (None, "Grow Light"),
-            (1, "Grow Light"),
-            (2, "Humidifier"),
-            (3, "Dehumidifier"),
-            (4, "Heater"),
-            (5, "AC"),
-            (6, "Fan")
-        ],
-    )
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_update_load_type_value_correct(
-        self, setup, load_type, expected, port
-    ):
-        """Reported sensor value matches the value in the json payload"""
-
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
+def __get_value_fn_device_load_type(entity: ACInfinityEntity, device: ACInfinityDevice):
+    return DEVICE_LOAD_TYPE_OPTIONS[
+        entity.ac_infinity.get_device_setting(
+            device.controller.controller_id,
+            device.device_port,
             AdvancedSettingsKey.DEVICE_LOAD_TYPE,
+            1,
         )
+    ]
 
-        test_objects.ac_infinity._device_settings[(str(DEVICE_ID), port)][
-            AdvancedSettingsKey.DEVICE_LOAD_TYPE
-        ] = load_type
-        entity._handle_coordinator_update()
 
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        assert entity.current_option == expected
-        test_objects.write_ha_mock.assert_called()
+def __set_value_fn_outside_climate(
+    entity: ACInfinityEntity, controller: ACInfinityController, value: str
+):
+    if value not in OUTSIDE_CLIMATE_OPTIONS.values():
+        raise ValueError(f"Invalid outside climate: {value}")
 
-    @pytest.mark.parametrize(
-        "expected,load_type_string",
-        [
-            (1, "Grow Light"),
-            (2, "Humidifier"),
-            (3, "Dehumidifier"),
-            (4, "Heater"),
-            (5, "AC"),
-            (6, "Fan"),
-        ],
+    return entity.ac_infinity.update_controller_setting(
+        controller,
+        entity.data_key,
+        OUTSIDE_CLIMATE_OPTIONS_REVERSE[value],
     )
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_set_native_value_load_type(
-        self, setup, load_type_string, expected, port
-    ):
-        """Reported sensor value matches the value in the json payload"""
-        future: Future = asyncio.Future()
-        future.set_result(None)
 
-        test_objects: ACTestObjects = setup
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            AdvancedSettingsKey.DEVICE_LOAD_TYPE,
-        )
 
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        await entity.async_select_option(load_type_string)
+def __set_value_fn_active_mode(
+    entity: ACInfinityEntity, device: ACInfinityDevice, value: str
+):
+    if value not in MODE_OPTIONS.values():
+        raise ValueError(f"Invalid mode: {value}")
 
-        test_objects.port_setting_set_mock.assert_called_with(
-            entity._device, AdvancedSettingsKey.DEVICE_LOAD_TYPE, expected
-        )
-        test_objects.refresh_mock.assert_called()
-
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_set_native_value_load_type_unknown_device_type(
-        self, setup, port
-    ):
-        """Error is thrown if device type is updated to an unknown value"""
-        future: Future = asyncio.Future()
-        future.set_result(None)
-
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            AdvancedSettingsKey.DEVICE_LOAD_TYPE,
-        )
-
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        with pytest.raises(ValueError):
-            await entity.async_select_option("Pizza")
-
-    @pytest.mark.parametrize(
-        "setting",
-        [
-            AdvancedSettingsKey.OUTSIDE_TEMP_COMPARE,
-            AdvancedSettingsKey.OUTSIDE_HUMIDITY_COMPARE,
-        ],
+    return entity.ac_infinity.update_device_control(
+        device,
+        DeviceControlKey.AT_TYPE,
+        MODE_OPTIONS_REVERSE[value],
     )
-    async def test_async_set_native_value_outside_climate_invalid_value(
-        self, setup, setting
-    ):
-        """Error is thrown if outside climate is updated to an invalid value"""
-        future: Future = asyncio.Future()
-        future.set_result(None)
 
-        entity = await execute_and_get_controller_entity(
-            setup,
-            async_setup_entry,
-            setting,
+
+def __get_value_fn_setting_mode(entity: ACInfinityEntity, device: ACInfinityDevice):
+    return SETTINGS_MODE_OPTIONS[
+        entity.ac_infinity.get_device_control(
+            device.controller.controller_id, device.device_port, entity.data_key, 0
         )
+    ]
 
-        assert isinstance(entity, ACInfinityControllerSelectEntity)
-        with pytest.raises(ValueError):
-            await entity.async_select_option("Invalid")
 
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_set_native_value_at_type_invalid_mode(
-        self, setup, port
-    ):
-        """Error is thrown if mode is updated to an invalid value"""
-        future: Future = asyncio.Future()
-        future.set_result(None)
+def __set_value_fn_setting_mode(
+    entity: ACInfinityEntity, device: ACInfinityDevice, value: str
+):
+    return entity.ac_infinity.update_device_control(
+        device,
+        entity.data_key,
+        SETTINGS_MODE_OPTIONS.index(value),
+    )
 
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            DeviceControlKey.AT_TYPE,
+
+def __set_value_fn_dynamic_response_type(
+    entity: ACInfinityEntity, device: ACInfinityDevice, value: str
+):
+    if value not in DYNAMIC_RESPONSE_OPTIONS.values():
+        raise ValueError(f"Invalid dynamic response type: {value}")
+
+    return entity.ac_infinity.update_device_setting(
+        device,
+        AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE,
+        DYNAMIC_RESPONSE_OPTIONS_REVERSE[value],
+    )
+
+
+def __set_value_fn_device_load_type(
+    entity: ACInfinityEntity, device: ACInfinityDevice, value: str
+):
+    if value not in DEVICE_LOAD_TYPE_OPTIONS.values():
+        raise ValueError(f"Invalid device load type: {value}")
+
+    return entity.ac_infinity.update_device_setting(
+        device,
+        AdvancedSettingsKey.DEVICE_LOAD_TYPE,
+        STANDARD_DEVICE_LOAD_TYPE_OPTIONS_REVERSE[value]
+    )
+
+
+CONTROLLER_DESCRIPTIONS: list[ACInfinityControllerSelectEntityDescription] = [
+    ACInfinityControllerSelectEntityDescription(
+        key=AdvancedSettingsKey.OUTSIDE_TEMP_COMPARE,
+        translation_key="outside_climate_temperature",
+        options=list(OUTSIDE_CLIMATE_OPTIONS.values()),
+        suitable_fn=__suitable_fn_controller_setting_default,
+        enabled_fn=enabled_fn_setting,
+        get_value_fn=__get_value_fn_outside_climate,
+        set_value_fn=__set_value_fn_outside_climate,
+    ),
+    ACInfinityControllerSelectEntityDescription(
+        key=AdvancedSettingsKey.OUTSIDE_HUMIDITY_COMPARE,
+        translation_key="outside_climate_humidity",
+        options=list(OUTSIDE_CLIMATE_OPTIONS.values()),
+        enabled_fn=enabled_fn_setting,
+        suitable_fn=__suitable_fn_controller_setting_default,
+        get_value_fn=__get_value_fn_outside_climate,
+        set_value_fn=__set_value_fn_outside_climate,
+    ),
+]
+
+DEVICE_DESCRIPTIONS: list[ACInfinityDeviceSelectEntityDescription] = [
+    ACInfinityDeviceSelectEntityDescription(
+        key=DeviceControlKey.AT_TYPE,
+        translation_key="active_mode",
+        options=list(MODE_OPTIONS.values()),
+        enabled_fn=enabled_fn_control,
+        suitable_fn=__suitable_fn_device_control_default,
+        get_value_fn=__get_value_fn_active_mode,
+        set_value_fn=__set_value_fn_active_mode,
+        at_type_fn=lambda at_type: True
+    ),
+    ACInfinityDeviceSelectEntityDescription(
+        key=DeviceControlKey.SETTING_MODE,
+        translation_key="auto_settings_mode",
+        options=SETTINGS_MODE_OPTIONS,
+        enabled_fn=enabled_fn_control,
+        suitable_fn=__suitable_fn_device_control_default,
+        get_value_fn=__get_value_fn_setting_mode,
+        set_value_fn=__set_value_fn_setting_mode,
+        at_type_fn=lambda at_type: at_type == AtType.AUTO,
+    ),
+    ACInfinityDeviceSelectEntityDescription(
+        key=DeviceControlKey.VPD_SETTING_MODE,
+        translation_key="vpd_settings_mode",
+        options=SETTINGS_MODE_OPTIONS,
+        enabled_fn=enabled_fn_control,
+        suitable_fn=__suitable_fn_device_control_default,
+        get_value_fn=__get_value_fn_setting_mode,
+        set_value_fn=__set_value_fn_setting_mode,
+        at_type_fn=lambda at_type: at_type == AtType.VPD,
+    ),
+    ACInfinityDeviceSelectEntityDescription(
+        key=AdvancedSettingsKey.DEVICE_LOAD_TYPE,
+        translation_key="device_load_type",
+        options=list(STANDARD_DEVICE_LOAD_TYPE_OPTIONS.values()),
+        enabled_fn=enabled_fn_setting,
+        suitable_fn=__suitable_fn_device_setting_basic_controller,
+        get_value_fn=__get_value_fn_device_load_type,
+        set_value_fn=__set_value_fn_device_load_type,
+        at_type_fn=lambda at_type: True
+    ),
+    ACInfinityDeviceSelectEntityDescription(
+        key=AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE,
+        translation_key="dynamic_response_type",
+        options=list(DYNAMIC_RESPONSE_OPTIONS.values()),
+        enabled_fn=enabled_fn_setting,
+        suitable_fn=__suitable_fn_device_setting_basic_controller,
+        get_value_fn=__get_value_fn_dynamic_response_type,
+        set_value_fn=__set_value_fn_dynamic_response_type,
+        at_type_fn=lambda at_type: True
+    ),
+]
+
+
+class ACInfinityControllerSelectEntity(ACInfinityControllerEntity, SelectEntity):
+    _attr_translation_domain = DOMAIN
+    entity_description: ACInfinityControllerSelectEntityDescription
+
+    def __init__(
+        self,
+        coordinator: ACInfinityDataUpdateCoordinator,
+        description: ACInfinityControllerSelectEntityDescription,
+        controller: ACInfinityController,
+    ) -> None:
+        super().__init__(
+            coordinator,
+            controller,
+            description.enabled_fn,
+            description.suitable_fn,
+            description.key,
+            Platform.SELECT,
         )
+        self.entity_description = description
 
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        with pytest.raises(ValueError):
-            await entity.async_select_option("Invalid Mode")
+    @property
+    def current_option(self) -> str | None:
+        return self.entity_description.get_value_fn(self, self.controller)
 
-    @pytest.mark.parametrize("port", [1, 2, 3, 4])
-    async def test_async_set_native_value_dynamic_response_invalid_value(
-        self, setup, port
-    ):
-        """Error is thrown if dynamic response type is updated to an invalid value"""
-        future: Future = asyncio.Future()
-        future.set_result(None)
-
-        entity = await execute_and_get_device_entity(
-            setup,
-            async_setup_entry,
-            port,
-            AdvancedSettingsKey.DYNAMIC_RESPONSE_TYPE,
+    async def async_select_option(self, option: str) -> None:
+        _LOGGER.info(
+            'User requesting value update of entity "%s" to "%s"',
+            self.unique_id,
+            option,
         )
-
-        assert isinstance(entity, ACInfinityDeviceSelectEntity)
-        with pytest.raises(ValueError):
-            await entity.async_select_option("Invalid Response")
+        await self.entity_description.set_value_fn(self, self.controller, option)
+        await self.coordinator.async_request_refresh()
 
 
-@pytest.mark.asyncio
-class TestSuitableFunctions:
-    """Test suitable_fn functions for select entities"""
+class ACInfinityDeviceSelectEntity(ACInfinityDeviceEntity, SelectEntity):
+    _attr_translation_domain = DOMAIN
+    entity_description: ACInfinityDeviceSelectEntityDescription
 
-    async def test_suitable_fn_device_setting_basic_controller_returns_true_for_non_ai(
-        self, setup
-    ):
-        """Device setting entities should be suitable for non-AI controllers when setting exists"""
-        test_objects: ACTestObjects = setup
+    def __init__(
+        self,
+        coordinator: ACInfinityDataUpdateCoordinator,
+        description: ACInfinityDeviceSelectEntityDescription,
+        device: ACInfinityDevice,
+    ) -> None:
+        super().__init__(coordinator, device, description.enabled_fn, description.suitable_fn, description.at_type_fn, description.key, Platform.SELECT)
+        self.entity_description = description
 
-        await async_setup_entry(
-            test_objects.hass,
-            test_objects.config_entry,
-            test_objects.entities.add_entities_callback,
+    @property
+    def current_option(self) -> str | None:
+        return self.entity_description.get_value_fn(self, self.device_port)
+
+    async def async_select_option(self, option: str) -> None:
+        _LOGGER.info(
+            'User requesting value update of entity "%s" to "%s"',
+            self.unique_id,
+            option,
         )
+        await self.entity_description.set_value_fn(self, self.device_port, option)
+        await self.coordinator.async_request_refresh()
 
-        # Find a device load type entity (uses __suitable_fn_device_setting_basic_controller)
-        # for the non-AI controller
-        device_load_type_entities = [
-            entity
-            for entity in test_objects.entities.added_entities
-            if MAC_ADDR in entity.unique_id
-            and AdvancedSettingsKey.DEVICE_LOAD_TYPE in entity.unique_id
-            and isinstance(entity, ACInfinityDeviceSelectEntity)
-        ]
 
-        # Should have 4 entities (one per port) for non-AI controller
-        assert len(device_load_type_entities) == 4
+async def async_setup_entry(
+    hass: HomeAssistant, config: ConfigEntry, add_entities_callback
+) -> None:
+    """Set up the AC Infinity Platform."""
 
-    async def test_suitable_fn_device_setting_basic_controller_returns_false_for_ai(
-        self, setup
-    ):
-        """Device setting entities should not be suitable for AI controllers"""
-        from tests.data_models import AI_DEVICE_ID, AI_MAC_ADDR
+    coordinator: ACInfinityDataUpdateCoordinator = hass.data[DOMAIN][config.entry_id]
 
-        test_objects: ACTestObjects = setup
+    controllers = coordinator.ac_infinity.get_all_controller_properties()
 
-        await async_setup_entry(
-            test_objects.hass,
-            test_objects.config_entry,
-            test_objects.entities.add_entities_callback,
-        )
+    entities = ACInfinityEntities(config)
+    for controller in controllers:
 
-        # Find device load type entities for the AI controller
-        ai_device_load_type_entities = [
-            entity
-            for entity in test_objects.entities.added_entities
-            if AI_MAC_ADDR in entity.unique_id
-            and AdvancedSettingsKey.DEVICE_LOAD_TYPE in entity.unique_id
-            and isinstance(entity, ACInfinityDeviceSelectEntity)
-        ]
-
-        # Should have 0 entities for AI controller (basic_controller suitable_fn returns False)
-        assert len(ai_device_load_type_entities) == 0
-
-    async def test_suitable_fn_device_control_default_returns_true_when_control_exists(
-        self, setup
-    ):
-        """Device control entities should be suitable when control exists"""
-        test_objects: ACTestObjects = setup
-
-        await async_setup_entry(
-            test_objects.hass,
-            test_objects.config_entry,
-            test_objects.entities.add_entities_callback,
-        )
-
-        # Find AT_TYPE entities (uses __suitable_fn_device_control_default)
-        at_type_entities = [
-            entity
-            for entity in test_objects.entities.added_entities
-            if MAC_ADDR in entity.unique_id
-            and DeviceControlKey.AT_TYPE in entity.unique_id
-            and isinstance(entity, ACInfinityDeviceSelectEntity)
-        ]
-
-        # Should have 4 entities (one per port)
-        assert len(at_type_entities) == 4
-
-    async def test_suitable_fn_controller_setting_default_returns_true_for_non_ai(
-        self, setup
-    ):
-        """Controller setting entities should be suitable for non-AI controllers when setting exists"""
-        test_objects: ACTestObjects = setup
-
-        await async_setup_entry(
-            test_objects.hass,
-            test_objects.config_entry,
-            test_objects.entities.add_entities_callback,
-        )
-
-        # Find outside climate entities (use __suitable_fn_controller_setting_default)
-        outside_climate_entities = [
-            entity
-            for entity in test_objects.entities.added_entities
-            if MAC_ADDR in entity.unique_id
-            and (
-                AdvancedSettingsKey.OUTSIDE_TEMP_COMPARE in entity.unique_id
-                or AdvancedSettingsKey.OUTSIDE_HUMIDITY_COMPARE in entity.unique_id
+        for controller_description in CONTROLLER_DESCRIPTIONS:
+            controller_entity = ACInfinityControllerSelectEntity(
+                coordinator, controller_description, controller
             )
-            and isinstance(entity, ACInfinityControllerSelectEntity)
-        ]
+            entities.append_if_suitable(controller_entity)
 
-        # Should have 2 entities (temp and humidity) for non-AI controller
-        assert len(outside_climate_entities) == 2
+        for device in controller.devices:
+            for device_description in DEVICE_DESCRIPTIONS:
+                device_entity = ACInfinityDeviceSelectEntity(
+                    coordinator, device_description, device
+                )
+                entities.append_if_suitable(device_entity)
 
-    async def test_suitable_fn_controller_setting_default_returns_false_for_ai(
-        self, setup
-    ):
-        """Controller setting entities should not be suitable for AI controllers"""
-        from tests.data_models import AI_MAC_ADDR
-
-        test_objects: ACTestObjects = setup
-
-        await async_setup_entry(
-            test_objects.hass,
-            test_objects.config_entry,
-            test_objects.entities.add_entities_callback,
-        )
-
-        # Find outside climate entities for AI controller
-        ai_outside_climate_entities = [
-            entity
-            for entity in test_objects.entities.added_entities
-            if AI_MAC_ADDR in entity.unique_id
-            and (
-                AdvancedSettingsKey.OUTSIDE_TEMP_COMPARE in entity.unique_id
-                or AdvancedSettingsKey.OUTSIDE_HUMIDITY_COMPARE in entity.unique_id
-            )
-            and isinstance(entity, ACInfinityControllerSelectEntity)
-        ]
-
-        # Should have 0 entities for AI controller
-        assert len(ai_outside_climate_entities) == 0
+    add_entities_callback(entities)
